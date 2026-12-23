@@ -365,6 +365,40 @@ func (c *Dynamic) Reset() {
 	}
 }
 
+// columnForDecode returns the column for a type name from the Dynamic header.
+// The server also lists types that no row of the block uses, so an AggregateFunction type is an error
+// only when Decode finds a row for it. An AggregateFunction type has no state prefix. Other unsupported
+// types can have one, and the reader cannot skip it, so they are always an error.
+func (c *Dynamic) columnForDecode(typeName string) (Interface, error) {
+	if strings.HasPrefix(typeName, "AggregateFunction(") {
+		return &unsupportedDynamicType{chType: Type(typeName)}, nil
+	}
+
+	return Type(typeName).Column("", c.sc)
+}
+
+// unsupportedDynamicType keeps the position of a type that the driver cannot read. It never holds a value.
+type unsupportedDynamicType struct {
+	Nothing
+	chType Type
+}
+
+func (c *unsupportedDynamicType) Type() Type {
+	return c.chType
+}
+
+func (c *unsupportedDynamicType) AppendRow(any) error {
+	return &UnsupportedColumnTypeError{t: c.chType}
+}
+
+func (c *unsupportedDynamicType) Decode(_ *proto.Reader, rows int) error {
+	if rows > 0 {
+		return &UnsupportedColumnTypeError{t: c.chType}
+	}
+
+	return nil
+}
+
 func (c *Dynamic) decodeHeader(reader *proto.Reader) error {
 	totalTypes, err := reader.UVarInt()
 	if err != nil {
@@ -379,7 +413,7 @@ func (c *Dynamic) decodeHeader(reader *proto.Reader) error {
 			return fmt.Errorf("failed to read type name at index %d for dynamic column: %w", i, err)
 		}
 
-		col, err := Type(typeName).Column("", c.sc)
+		col, err := c.columnForDecode(typeName)
 		if err != nil {
 			return fmt.Errorf("failed to add dynamic column with type %s: %w", typeName, err)
 		}
